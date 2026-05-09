@@ -77,14 +77,18 @@ class AirPlayBridge:
         elif vol_db >= 0:
             volume = 100
         else:
-            # 线性映射 -45dB 到 0dB 为 0 到 100，让低音量时更响亮
-            volume = int((vol_db + 45) / 45 * 100)
+            # 调试：改小 30（如 25）低音量更大；改大 30（如 40）低音量更小。
+            db_range = 30 
+            
+            volume = int((vol_db + db_range) / db_range * 100)
+            
             if volume < 0:
                 volume = 0
             elif volume > 100:
                 volume = 100
-            elif volume == 0 and vol_db > -45:
+            elif volume == 0 and vol_db > -db_range:
                 volume = 1
+                
         if self._loop and self._loop.is_running():
             asyncio.run_coroutine_threadsafe(self.controller.set_volume(volume), self._loop)
 
@@ -93,12 +97,7 @@ class AirPlayBridge:
         self._airplay_active = True
         self._play_grace_until = time.time() + 10.0
         
-        # 默认投射音量设置 50%，防止爆音、吓人
-        try:
-            await self.controller.set_volume(50)
-            log.info("Set default volume to 50%% for %s", self.device_name)
-        except Exception as e:
-            log.warning("Failed to set default volume: %s", e)
+        # 配合设定的 db_range，苹果默认的 -20dB 会自动换算为合适的小米音量，解决默认太小声的问题。
             
         if await self.controller.play_url(stream_url):
             self._start_poll()
