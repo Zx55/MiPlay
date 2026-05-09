@@ -1025,11 +1025,13 @@ class AirPlayServer:
                             pcm_data = self._decode_audio(ordered_payload)
                             if pcm_data:
                                 self._stream_server.write_pcm(pcm_data)
+                                error_count = 0  # 成功时重置错误计数
                             else:
                                 error_count += 1
-                                if error_count > 100:
-                                    log.warning(f"RTP: 连续解码失败 {error_count} 次")
-                                    error_count = 0
+                                if error_count == 1 or error_count % 100 == 0:
+                                    log.warning(f"RTP: 解码失败 (seq={next_seq}, len={len(ordered_payload)}), 连续失败 {error_count} 次")
+                                    # 打印前 16 字节的十六进制，帮助分析是否未正确解密
+                                    log.warning(f"RTP: 数据前16字节 (hex): {ordered_payload[:16].hex()}")
 
                             last_seq = next_seq
                             next_seq = (next_seq + 1) & 0xFFFF
@@ -1089,6 +1091,7 @@ class AirPlayServer:
                     parts.append(bytes(mv[:resampled.samples * ch2]))
             return b"".join(parts) if parts else None
         except Exception as e:
+            log.error(f"ALAC 解码异常: {e}")
             # 解码失败时返回静音数据，避免音频流中断
             # 返回 10ms 静音数据
             silence_len = self._sample_rate * self._channels * 2 // 100

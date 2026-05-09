@@ -100,6 +100,7 @@ class AirPlayMDNS:
             airplay_properties = {
                 # _airplay._tcp 的 deviceid 必须使用带冒号的 MAC 地址格式
                 b"deviceid": self.device_id.encode(),
+                b"txtvers": b"1",
                 b"features": features_str.encode(),
                 b"flags": b"0x4",
                 b"model": b"AirPort4,107",
@@ -124,6 +125,7 @@ class AirPlayMDNS:
             # ===== RAOP 服务 (_raop._tcp) =====
             # 这是纯音频 AirPlay (AirPort Express) 的服务类型
             raop_properties = {
+                b"txtvers": b"1",
                 b"ch": b"2",
                 b"cn": b"0,1,2,3",  # 支持 PCM, ALAC, AAC, AAC-ELD
                 b"et": b"0,1",       # 加密类型: none, RSA
@@ -151,13 +153,21 @@ class AirPlayMDNS:
                 server=f"{self.hostname}.local.",
             )
 
-            # 只注册 RAOP 服务，强制 iOS 使用 AirPlay 1 (RAOP) 协议
-            # 如果同时注册 _airplay._tcp，iOS 会优先选择 AirPlay 2
+            # 尝试注册 RAOP 和 AirPlay 服务
+            # 注意：原注释提到同时注册 _airplay._tcp 可能会让 iOS 优先选择 AirPlay 2，
+            # 但为了让 owntone 能够发现，我们尝试同时注册。
             registered = False
             for attempt in range(3):
                 try:
                     self.zeroconf.register_service(self.raop_info, allow_name_change=True)
                     log.info(f"RAOP 服务已注册: {device_id_clean}@{self.device_name}._raop._tcp.local.")
+                    
+                    try:
+                        self.zeroconf.register_service(self.airplay_info, allow_name_change=True)
+                        log.info(f"AirPlay 服务已注册: {self.device_name}._airplay._tcp.local.")
+                    except Exception as e:
+                        log.warning(f"AirPlay 服务 (_airplay._tcp) 注册失败: {e}")
+                        
                     registered = True
                     break
                 except (ServiceNameAlreadyRegistered, NonUniqueNameException) as e:
