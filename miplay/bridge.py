@@ -77,13 +77,13 @@ class AirPlayBridge:
         elif vol_db >= 0:
             volume = 100
         else:
-            # 线性映射 -30dB 到 0dB 为 0 到 100，符合直觉
-            volume = int((vol_db + 30) / 30 * 100)
+            # 线性映射 -45dB 到 0dB 为 0 到 100，让低音量时更响亮
+            volume = int((vol_db + 45) / 45 * 100)
             if volume < 0:
                 volume = 0
             elif volume > 100:
                 volume = 100
-            elif volume == 0 and vol_db > -30:
+            elif volume == 0 and vol_db > -45:
                 volume = 1
         if self._loop and self._loop.is_running():
             asyncio.run_coroutine_threadsafe(self.controller.set_volume(volume), self._loop)
