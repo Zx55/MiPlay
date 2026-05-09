@@ -25,6 +25,12 @@ def parse_args() -> argparse.Namespace:
 
 
 def main():
+    # 如果没有提供子命令，默认使用 'serve'
+    if len(sys.argv) == 1:
+        sys.argv.append("serve")
+    elif len(sys.argv) > 1 and sys.argv[1] not in ["serve", "-h", "--help"]:
+        sys.argv.insert(1, "serve")
+
     args = parse_args()
     command = args.command or "serve"
     if command != "serve":

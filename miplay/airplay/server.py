@@ -499,6 +499,9 @@ class AirPlayServer:
                     
                     self._send_rtsp_response(sock, 200, cseq)
 
+                elif method == "SET_VOLUME_NOTIFICATION":
+                    self._send_rtsp_response(sock, 200, cseq)
+
                 elif method == "POST" and path == "/fp-setup":
                     self._handle_fp_setup(sock, body, cseq)
 

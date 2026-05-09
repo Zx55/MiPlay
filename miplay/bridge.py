@@ -77,8 +77,13 @@ class AirPlayBridge:
         elif vol_db >= 0:
             volume = 100
         else:
-            volume = int(pow(10, vol_db / 20) * 100)
-            if volume == 0 and vol_db > -144:
+            # 线性映射 -30dB 到 0dB 为 0 到 100，符合直觉
+            volume = int((vol_db + 30) / 30 * 100)
+            if volume < 0:
+                volume = 0
+            elif volume > 100:
+                volume = 100
+            elif volume == 0 and vol_db > -30:
                 volume = 1
         if self._loop and self._loop.is_running():
             asyncio.run_coroutine_threadsafe(self.controller.set_volume(volume), self._loop)
@@ -87,6 +92,14 @@ class AirPlayBridge:
         self._stream_url = stream_url
         self._airplay_active = True
         self._play_grace_until = time.time() + 10.0
+        
+        # 默认投射音量设置 50%，防止爆音、吓人
+        try:
+            await self.controller.set_volume(50)
+            log.info("Set default volume to 50%% for %s", self.device_name)
+        except Exception as e:
+            log.warning("Failed to set default volume: %s", e)
+            
         if await self.controller.play_url(stream_url):
             self._start_poll()
             log.info("AirPlay stream attached to Xiaomi target %s", self.device_name)

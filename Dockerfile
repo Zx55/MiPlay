@@ -40,4 +40,4 @@ RUN mkdir -p /app/conf
 EXPOSE 8300
 
 # 6. 运行命令
-CMD ["python", "-m", "miplay.cli", "serve", "--conf-path", "/app/conf"]
+CMD ["python", "miplay.py"]
