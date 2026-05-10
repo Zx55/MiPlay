@@ -683,12 +683,16 @@ class AirPlayServer:
     def _decrypt_rsa_aes_key(self, encrypted_key: bytes) -> bytes:
         """使用 AirPort 私钥解密 AES 密钥"""
         from Crypto.PublicKey import RSA
-        from Crypto.Cipher import PKCS1_v1_5
+        from Crypto.Cipher import PKCS1_OAEP
 
-        key = RSA.import_key(AIRPORT_PRIVATE_KEY)
-        cipher = PKCS1_v1_5.new(key)
-        decrypted = cipher.decrypt(encrypted_key, None)
-        return decrypted[:16] if decrypted else b"\x00" * 16
+        try:
+            key = RSA.import_key(AIRPORT_PRIVATE_KEY)
+            cipher = PKCS1_OAEP.new(key)
+            decrypted = cipher.decrypt(encrypted_key)
+            return decrypted[:16]
+        except Exception as e:
+            log.error(f"RSA 解密 AES 密钥失败: {e}")
+            return b"\x00" * 16
 
     def _init_decoder(self):
         """初始化音频解码器"""
