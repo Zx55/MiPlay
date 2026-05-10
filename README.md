@@ -10,10 +10,13 @@ MiPlay 是小米音箱的隔空播放`桥接器`，可以把多个小米音箱�
 ## ✨ 功能特色
 
 - 小米音箱注册独立 AirPlay 1 设备
+- 兼容 `OwnTone`，支持 AirPlay 1 & 2 混合`多房间播放`
 - 支持 x86、arm64 架构
-- 一机搞定，传统音箱➕小米音箱
+- 一机搞定，传统音箱 ➕ 小米音箱
     - 小米无线音箱（方便）：MiPlay ➡️ 无线 AirPlay 1
-    - 传统有线音箱（专业）：Shairport-Sync ➡️ 有线 AirPlay 2 多房间
+    - 传统有线音箱（专业）：Shairport-Sync ➡️ 有线 AirPlay 2
+
+
 
 
 ## 🚀 部署方式
@@ -64,7 +67,7 @@ docker run -d \
 ![miplay-3.webp](./miplay-3.webp)
 
 
-### 🔊 音量说明
+## 🔊 音量说明
 
 苹果（分贝）VS 小米音箱（百分比）对照参考表
 
