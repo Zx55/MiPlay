@@ -1,30 +1,29 @@
 # Python
 __pycache__/
-*.py[cod]
-*$py.class
 *.egg-info/
-dist/
-build/
+.pytest_cache/
+.uv_cache/
+.venv/
 *.egg
 
 # IDE
 .vscode/
 .agents/
 .idea/
-*.swp
-*.swo
+.mimocode/
+
 
 # 配置与敏感信息
 conf/
+dev.md
 
 # 运行时产物
 *.log
 *.pcm
-nul
+
 
 # 系统文件
 .DS_Store
-Thumbs.dbf
-*.exe
-.uv_cache/
-.venv/
+Thumbs.db
+
+

@@ -231,12 +231,7 @@ class Config:
         legacy_keys = (
             "hostname",
             "dlna_port",
-            "plex_port",
-            "plex_token",
-            "plex_server",
-            "plex_name",
-            "plex_target_did",
-            "plex_client_id",
+
             "auto_play_on_set_uri",
             "auto_resume_on_interrupt",
             "resume_delay_seconds",

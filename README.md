@@ -66,6 +66,20 @@ docker run -d \
 
 ![miplay-3.webp](./miplay-3.webp)
 
+### 4、uv 直接运行
+
+```bash
+# 安装 uv
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# 克隆项目
+git clone https://github.com/juneix/MiPlay.git
+cd MiPlay
+
+# 启动
+uv run miplay.py
+```
+
 
 ## 🔊 音量说明
 

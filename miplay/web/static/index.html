@@ -1761,8 +1761,10 @@
           if (songTitle) {
             statusText = `${escapeHtml(songArtist)} - ${escapeHtml(songTitle)}`;
             metaHtml = "";
+          } else if (runtime.client_name) {
+            statusText = escapeHtml(runtime.client_name);
           } else {
-            statusText = `来自·${escapeHtml(runtime.client_name)} 的 iPhone`;
+            statusText = "正在播放";
           }
         } else {
           statusText = enabled ? "待命" : "未启用";
@@ -1770,7 +1772,7 @@
 
         const portText = runtime.rtsp_port ? runtime.rtsp_port : "n/a";
         const dotClass = isPlaying ? "playing" : (enabled ? "idle" : "");
-        const finalImagePath = (isPlaying && artwork) ? artwork : imagePath;
+        const finalImagePath = artwork || imagePath;
 
         return `
           <div class="device-row" data-did="${escapeHtml(did)}">

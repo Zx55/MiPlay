@@ -21,12 +21,13 @@ NEED_USE_PLAY_MUSIC_API = [
     "X8F",
     "X4B",
     "LX05",
+    "LX05A",
     "OH2",
     "OH2P",
     "X6A",
 ]
 
-DEFAULT_AUDIO_ID = "1582971365183456177"
+DEFAULT_AUDIO_ID = " "
 
 
 def parse_cookie_string(cookie_str: str) -> dict:
@@ -286,53 +287,73 @@ class XiaomiTargetController:
         return self.target.use_music_api or self.target.hardware in NEED_USE_PLAY_MUSIC_API
 
     async def play_url(self, url: str) -> bool:
-        try:
-            await self.auth.ensure_login()
-            if self._should_use_music_api():
-                result = await self.auth.mina_service.play_by_music_url(
-                    self.device_id, url, audio_id=DEFAULT_AUDIO_ID
-                )
-            else:
-                result = await self.auth.mina_service.play_by_url(self.device_id, url)
-            log.info("play_url target=%s device_id=%s result=%s", self.target.airplay_name, self.device_id, result)
-            return result is not None
-        except Exception as exc:
-            log.error(f"play_url failed for {self.target.airplay_name}: {exc}")
-            return False
+        for attempt in range(2):
+            try:
+                await self.auth.ensure_login()
+                if self._should_use_music_api():
+                    result = await self.auth.mina_service.play_by_music_url(
+                        self.device_id, url, audio_id=DEFAULT_AUDIO_ID
+                    )
+                else:
+                    result = await self.auth.mina_service.play_by_url(self.device_id, url)
+                log.info("play_url target=%s device_id=%s result=%s", self.target.airplay_name, self.device_id, result)
+                return result is not None
+            except Exception as exc:
+                if attempt == 0:
+                    log.warning("play_url target=%s attempt 1 failed, retrying: %s", self.target.airplay_name, exc)
+                    await asyncio.sleep(0.5)
+                    continue
+                log.error("play_url failed for %s: %s", self.target.airplay_name, exc)
+                return False
 
     async def stop(self) -> bool:
-        try:
-            await self.auth.ensure_login()
-            result = await self.auth.mina_service.player_stop(self.device_id)
-            await self.pause()
-            log.info("stop target=%s result=%s", self.target.airplay_name, result)
-            return True
-        except Exception as exc:
-            log.error(f"stop failed for {self.target.airplay_name}: {exc}")
-            return False
+        for attempt in range(2):
+            try:
+                await self.auth.ensure_login()
+                result = await self.auth.mina_service.player_stop(self.device_id)
+                await self.pause()
+                log.info("stop target=%s result=%s", self.target.airplay_name, result)
+                return True
+            except Exception as exc:
+                if attempt == 0:
+                    log.warning("stop target=%s attempt 1 failed, retrying: %s", self.target.airplay_name, exc)
+                    await asyncio.sleep(0.5)
+                    continue
+                log.error("stop failed for %s: %s", self.target.airplay_name, exc)
+                return False
 
     async def pause(self) -> bool:
-        try:
-            await self.auth.ensure_login()
-            result = await self.auth.mina_service.player_pause(self.device_id)
-            log.info("pause target=%s result=%s", self.target.airplay_name, result)
-            return True
-        except Exception as exc:
-            log.error(f"pause failed for {self.target.airplay_name}: {exc}")
-            return False
+        for attempt in range(2):
+            try:
+                await self.auth.ensure_login()
+                result = await self.auth.mina_service.player_pause(self.device_id)
+                log.info("pause target=%s result=%s", self.target.airplay_name, result)
+                return True
+            except Exception as exc:
+                if attempt == 0:
+                    log.warning("pause target=%s attempt 1 failed, retrying: %s", self.target.airplay_name, exc)
+                    await asyncio.sleep(0.5)
+                    continue
+                log.error("pause failed for %s: %s", self.target.airplay_name, exc)
+                return False
 
     async def set_volume(self, volume: int) -> bool:
         volume = max(0, min(100, volume))
-        try:
-            await self.auth.ensure_login()
-            await self.auth.mina_service.player_set_volume(self.device_id, volume)
-            if volume > 0:
-                self._last_volume = volume
-            log.info("set_volume target=%s volume=%s", self.target.airplay_name, volume)
-            return True
-        except Exception as exc:
-            log.error(f"set_volume failed for {self.target.airplay_name}: {exc}")
-            return False
+        for attempt in range(2):
+            try:
+                await self.auth.ensure_login()
+                await self.auth.mina_service.player_set_volume(self.device_id, volume)
+                if volume > 0:
+                    self._last_volume = volume
+                log.info("set_volume target=%s volume=%s", self.target.airplay_name, volume)
+                return True
+            except Exception as exc:
+                if attempt == 0:
+                    log.warning("set_volume target=%s attempt 1 failed, retrying: %s", self.target.airplay_name, exc)
+                    await asyncio.sleep(0.5)
+                    continue
+                log.error("set_volume failed for %s: %s", self.target.airplay_name, exc)
+                return False
 
     async def get_status(self) -> dict:
         try:
