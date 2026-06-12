@@ -1248,10 +1248,11 @@
           </div>
           <div class="field">
             <label for="passToken">passToken</label>
-            <input id="passToken" type="password" placeholder="V1:xxxxxx 一长串字符">
+            <input id="passToken" type="password" placeholder="V1:xxxxxx== 长串字符">
           </div>
         </div>
-        <div class="row">
+        <!-- 账号密码登录（已隐藏，如需恢复请删除 display:none） -->
+        <div class="row" style="display:none">
           <div class="field">
             <label for="account">账号</label>
             <input id="account" placeholder="测试中勿用">
@@ -1261,6 +1262,12 @@
             <input id="password" type="password" placeholder="测试中勿用">
           </div>
         </div>
+        <div class="row">
+          <div class="field" style="grid-column:span 2">
+            <label for="serverchanKey"><a href="https://sc3.ft07.com" target="_blank" rel="noopener noreferrer" style="color:inherit;display:inline-flex;align-items:center;gap:4px">Server酱³ <i data-lucide="external-link" style="width:1em;height:1em"></i></a></label>
+            <input id="serverchanKey" placeholder="登录过期或异常推送通知（可选）">
+          </div>
+        </div>
         <p class="hint" id="accountHint"></p>
         <div class="actions split-actions">
           <div class="actions-group">
@@ -1268,7 +1275,7 @@
             <button class="ghost" id="downloadLogsBtn" type="button">日志</button>
           </div>
           <div class="actions-group actions-group-end">
-            <button class="primary" id="loginBtn" type="button">登录</button>
+            <button class="primary" id="loginBtn" type="button">保存</button>
           </div>
         </div>
       </section>
@@ -1361,13 +1368,13 @@
           <p style="font-size:11px; color:var(--muted); margin-bottom:16px;">💬 欢迎转发分享本项目，关注社媒动态、加群催更互动！</p>
 
           <div class="modal-grid">
-            <a href="https://space.bilibili.com/765334/" target="_blank" class="modal-btn bilibili">
+            <a href="https://space.bilibili.com/765334" target="_blank" class="modal-btn bilibili">
               <img src="https://cdn.simpleicons.org/bilibili/FB7299" style="width:14px;"> B 站 · 教程
             </a>
-            <a href="https://xhslink.com/m/XSWtx7YRfI/" target="_blank" class="modal-btn xhs">
+            <a href="https://xhslink.com/m/XSWtx7YRfI" target="_blank" class="modal-btn xhs">
               <img src="https://cdn.simpleicons.org/xiaohongshu/FF2442" style="width:14px;"> 小红书 · 攻略
             </a>
-            <a href="https://qm.qq.com/q/ZzOD5Qbhce/" target="_blank" class="modal-btn qq">
+            <a href="https://qm.qq.com/q/KhRMpYLnGi" target="_blank" class="modal-btn qq">
               <img src="https://cdn.simpleicons.org/qq/1EBAFC" style="width:14px;"> QQ 群 · 催更
             </a>
             <a href="https://github.com/juneix/MiPlay" target="_blank" class="modal-btn github">
@@ -1626,6 +1633,7 @@
         document.getElementById("userId").value = "";
         document.getElementById("passToken").value = "";
       }
+      document.getElementById("serverchanKey").value = (data.serverchan && data.serverchan.send_key) || "";
 
       if (withDevices) {
         discoveredDevices = data.device_list || [];
@@ -1871,6 +1879,7 @@
       const userId = document.getElementById("userId").value.trim();
       const passToken = document.getElementById("passToken").value.trim();
       const cookie = buildCookie(userId, passToken);
+      const serverchanKey = document.getElementById("serverchanKey").value.trim();
 
       if (!cookie && !(account && password)) {
         setHint("accountHint", "请输入账号密码或 userId / passToken。", "warning", ERROR_HINT_MS);
@@ -1892,6 +1901,9 @@
               account,
               password,
               cookie
+            },
+            serverchan: {
+              send_key: serverchanKey
             }
           })
         }).then(parseJsonResponse)

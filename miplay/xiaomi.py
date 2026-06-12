@@ -12,6 +12,7 @@ import aiohttp
 from miservice import MiAccount, MiIOService, MiNAService
 
 from miplay.config import Config, TargetConfig
+from miplay.notify import ServerChanNotifier
 
 log = logging.getLogger("miplay")
 
@@ -58,6 +59,9 @@ class XiaomiAuthManager:
         self._login_lock = asyncio.Lock()
         self._device_list_lock = asyncio.Lock()
         self._device_list_task: asyncio.Task | None = None
+        self.notifier: ServerChanNotifier | None = None
+        if config.serverchan.send_key:
+            self.notifier = ServerChanNotifier(config.serverchan.send_key)
 
     @property
     def token_store(self) -> str:
@@ -109,17 +113,13 @@ class XiaomiAuthManager:
                     "deviceId": "miplay_device",
                 }
                 self._cookie_loaded = True
-                try:
-                    await self.account.login("micoapi")
-                    self._logged_in = self._has_basic_token(self.account)
-                    if not self._logged_in:
-                        raise DeviceListError("Cookie login failed: Xiaomi token is incomplete after login")
-                    log.info("Xiaomi cookie login succeeded")
-                except Exception as exc:
-                    self._logged_in = False
-                    raise DeviceListError(
-                        f"Cookie login failed: {exc}"
-                    ) from exc
+                await self.account.login("micoapi")
+                self._logged_in = self._has_basic_token(self.account)
+                if not self._logged_in:
+                    if self.notifier:
+                        asyncio.create_task(self.notifier.notify_login_failed("token incomplete after login"))
+                    raise DeviceListError("Cookie login failed: Xiaomi token is incomplete after login")
+                log.info("Xiaomi cookie login succeeded")
             else:
                 self._cookie_loaded = False
                 self.account = MiAccount(
@@ -128,13 +128,12 @@ class XiaomiAuthManager:
                     self.config.xiaomi.password,
                     token_store=self.token_store,
                 )
-                try:
-                    await self.account.login("micoapi")
-                except Exception as exc:
-                    log.error(f"Xiaomi login failed: {exc}")
-                    raise DeviceListError(self._describe_login_failure(exc)) from exc
+                await self.account.login("micoapi")
                 self._logged_in = self._has_basic_token(self.account)
                 if not self._logged_in:
+                    log.error("Xiaomi login failed")
+                    if self.notifier:
+                        asyncio.create_task(self.notifier.notify_login_failed(self._describe_login_failure()))
                     raise DeviceListError(self._describe_login_failure())
                 log.info("Xiaomi account login succeeded")
 
@@ -183,6 +182,8 @@ class XiaomiAuthManager:
             log.warning(f"Fetching Xiaomi device list failed: {exc}")
             if self.config.xiaomi.cookie:
                 self._cookie_loaded = False
+                if self.notifier:
+                    asyncio.create_task(self.notifier.notify_token_expired())
                 raise DeviceListError(f"Cookie may be expired: {exc}") from exc
             await self.close()
             await self.login()

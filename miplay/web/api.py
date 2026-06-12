@@ -37,6 +37,9 @@ def create_web_app(config: Config, app_instance) -> web.Application:
                 "cookie": config.xiaomi.cookie,
                 "has_credentials": bool(config.xiaomi.account or config.xiaomi.cookie),
             },
+            "serverchan": {
+                "send_key": config.serverchan.send_key,
+            },
             "targets": [
                 {
                     "id": target.id,
@@ -67,6 +70,10 @@ def create_web_app(config: Config, app_instance) -> web.Application:
         config.xiaomi.account = str(xiaomi.get("account", config.xiaomi.account)).strip()
         config.xiaomi.password = str(xiaomi.get("password", config.xiaomi.password)).strip()
         config.xiaomi.cookie = str(xiaomi.get("cookie", config.xiaomi.cookie)).strip()
+
+        serverchan = data.get("serverchan", {})
+        if "send_key" in serverchan:
+            config.serverchan.send_key = str(serverchan["send_key"]).strip()
 
         if "targets" in data:
             config.set_targets(data["targets"])

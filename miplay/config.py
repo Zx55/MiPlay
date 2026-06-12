@@ -92,6 +92,15 @@ class XiaomiConfig:
 
 
 @dataclass
+class ServerChanConfig:
+    send_key: str = ""
+
+    def __post_init__(self):
+        if not self.send_key:
+            self.send_key = os.getenv("SERVERCHAN_KEY", "")
+
+
+@dataclass
 class ExternalServiceConfig:
     wired_airplay_name: str = ""
 
@@ -134,6 +143,7 @@ class Config:
     web_port: int = 8300
     verbose: bool = False
     xiaomi: XiaomiConfig = field(default_factory=XiaomiConfig)
+    serverchan: ServerChanConfig = field(default_factory=ServerChanConfig)
     external: ExternalServiceConfig = field(default_factory=ExternalServiceConfig)
     targets: list[TargetConfig] = field(default_factory=list)
     legacy: dict = field(default_factory=dict)
@@ -144,6 +154,8 @@ class Config:
     def __post_init__(self):
         if isinstance(self.xiaomi, dict):
             self.xiaomi = XiaomiConfig(**self.xiaomi)
+        if isinstance(self.serverchan, dict):
+            self.serverchan = ServerChanConfig(**self.serverchan)
         if isinstance(self.external, dict):
             self.external = ExternalServiceConfig(**self.external)
         if not self.host:
@@ -222,6 +234,7 @@ class Config:
                 "web_port": raw.get("web_port", 8300),
                 "verbose": raw.get("verbose", False),
                 "xiaomi": raw.get("xiaomi", {}),
+                "serverchan": raw.get("serverchan", {}),
                 "external": raw.get("external", {}),
                 "targets": raw.get("targets", []),
                 "legacy": raw.get("legacy", {}),
@@ -279,6 +292,10 @@ class Config:
                 "account": raw.get("account", ""),
                 "password": raw.get("password", ""),
                 "cookie": raw.get("cookie", ""),
+            },
+            "serverchan": {
+                "enabled": raw.get("serverchan_enabled", False),
+                "send_key": raw.get("serverchan_send_key", ""),
             },
             "external": {
                 "wired_airplay_name": raw.get("wired_airplay_name", ""),

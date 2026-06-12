@@ -7,6 +7,9 @@
     "password": "",
     "cookie": ""
   },
+  "serverchan": {
+    "send_key": ""
+  },
   "external": {
     "wired_airplay_name": "Living Room"
   },
