@@ -117,7 +117,7 @@ class XiaomiAuthManager:
                 self._logged_in = self._has_basic_token(self.account)
                 if not self._logged_in:
                     if self.notifier:
-                        asyncio.create_task(self.notifier.notify_login_failed("token incomplete after login"))
+                        self._safe_notify(self.notifier.notify_login_failed("token incomplete after login"))
                     raise DeviceListError("Cookie login failed: Xiaomi token is incomplete after login")
                 log.info("Xiaomi cookie login succeeded")
             else:
@@ -131,9 +131,9 @@ class XiaomiAuthManager:
                 await self.account.login("micoapi")
                 self._logged_in = self._has_basic_token(self.account)
                 if not self._logged_in:
-                    log.error("Xiaomi login failed")
+                    log.error("[Xiaomi] 登录失败")
                     if self.notifier:
-                        asyncio.create_task(self.notifier.notify_login_failed(self._describe_login_failure()))
+                        self._safe_notify(self.notifier.notify_login_failed(self._describe_login_failure()))
                     raise DeviceListError(self._describe_login_failure())
                 log.info("Xiaomi account login succeeded")
 
@@ -169,27 +169,37 @@ class XiaomiAuthManager:
                 self._device_list_task = None
 
     async def _fetch_device_list_once(self) -> list[dict]:
-        try:
-            devices = await self.mina_service.device_list()
-            devices = devices or []
-            self._logged_in = True
-            if self._cookie_loaded:
-                log.info("Xiaomi cookie validation succeeded")
-                self._cookie_loaded = False
-            return devices
-        except Exception as exc:
-            self._logged_in = False
-            log.warning(f"Fetching Xiaomi device list failed: {exc}")
-            if self.config.xiaomi.cookie:
-                self._cookie_loaded = False
-                if self.notifier:
-                    asyncio.create_task(self.notifier.notify_token_expired())
+        max_retries = 3
+        retry_delays = [5, 15, 30]
+
+        for attempt in range(max_retries):
+            try:
+                devices = await self.mina_service.device_list()
+                devices = devices or []
+                self._logged_in = True
+                if self._cookie_loaded:
+                    log.info("[Xiaomi] Cookie 验证成功")
+                    self._cookie_loaded = False
+                return devices
+            except Exception as exc:
+                self._logged_in = False
+                log.warning("[Xiaomi] 获取设备列表失败 (attempt %d/%d): %s", attempt + 1, max_retries, exc)
+
+                if attempt < max_retries - 1:
+                    await self.close()
+                    try:
+                        await self.login()
+                    except Exception:
+                        pass
+                    if self.mina_service and self._logged_in:
+                        delay = retry_delays[attempt]
+                        log.info("[Xiaomi] 重登录成功，%ds 后重试获取设备列表", delay)
+                        await asyncio.sleep(delay)
+                        continue
+
+                if self.config.xiaomi.cookie and self.notifier:
+                    self._safe_notify(self.notifier.notify_token_expired())
                 raise DeviceListError(f"Cookie may be expired: {exc}") from exc
-            await self.close()
-            await self.login()
-            if self.mina_service is None or not self._logged_in:
-                raise DeviceListError("Relogin failed")
-            return await self.mina_service.device_list()
 
     async def update_targets_info(self) -> set[str]:
         devices = await self.get_device_list()
@@ -247,6 +257,20 @@ class XiaomiAuthManager:
     def extract_error_code(err_msg: str) -> str:
         match = re.search(r"\b(\d{4,6})\b", err_msg)
         return match.group(1) if match else ""
+
+    def _safe_notify(self, coro):
+        async def _wrapper():
+            try:
+                await coro
+            except Exception as exc:
+                log.warning("[ServerChan] 通知发送失败: %s", exc)
+
+        task = asyncio.create_task(_wrapper())
+        task.add_done_callback(
+            lambda t: None
+            if t.cancelled() or not t.exception()
+            else log.warning("[ServerChan] 通知异常: %s", t.exception())
+        )
 
     async def close(self):
         if self._device_list_task and not self._device_list_task.done():

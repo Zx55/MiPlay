@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime
 import os
 import sys
@@ -10,6 +11,9 @@ import sys
 from aiohttp import web
 
 from miplay.config import Config
+from miplay.notify import ServerChanNotifier
+
+log = logging.getLogger("miplay")
 
 
 def _restart_process():
@@ -20,6 +24,17 @@ def _restart_process():
         subprocess.Popen(args)
         os._exit(0)
     os.execv(sys.executable, args)
+
+
+async def _send_test_notification(notifier: ServerChanNotifier):
+    ok = await notifier.send(
+        title="[MiPlay] 通知测试",
+        content="Server酱 通知配置成功，后续登录异常将通过此通道推送。",
+    )
+    if ok:
+        log.info("[ServerChan] 测试通知发送成功")
+    else:
+        log.warning("[ServerChan] 测试通知发送失败，请检查 send_key")
 
 
 def create_web_app(config: Config, app_instance) -> web.Application:
@@ -67,6 +82,8 @@ def create_web_app(config: Config, app_instance) -> web.Application:
         data = await request.json()
         xiaomi = data.get("xiaomi", {})
 
+        old_send_key = config.serverchan.send_key
+
         config.xiaomi.account = str(xiaomi.get("account", config.xiaomi.account)).strip()
         config.xiaomi.password = str(xiaomi.get("password", config.xiaomi.password)).strip()
         config.xiaomi.cookie = str(xiaomi.get("cookie", config.xiaomi.cookie)).strip()
@@ -79,6 +96,11 @@ def create_web_app(config: Config, app_instance) -> web.Application:
             config.set_targets(data["targets"])
 
         config.save()
+
+        new_send_key = config.serverchan.send_key
+        if new_send_key and new_send_key != old_send_key:
+            await _send_test_notification(ServerChanNotifier(new_send_key))
+
         response = web.json_response({"ok": True, "message": "Configuration saved; restarting MiPlay..."})
         await response.prepare(request)
         await response.write_eof()

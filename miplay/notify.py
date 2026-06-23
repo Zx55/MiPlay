@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 
@@ -27,20 +28,24 @@ class ServerChanNotifier:
     async def send(self, title: str, content: str = "") -> bool:
         url = self._build_url()
         if not url:
-            log.warning("ServerChan: invalid send_key, cannot parse uid")
+            log.warning("[ServerChan] send_key 为空或格式无效")
             return False
 
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=10)
+            ) as session:
                 async with session.post(url, data={"title": title, "desp": content}) as resp:
                     result = await resp.json()
                     if result.get("code") == 0:
-                        log.info("ServerChan: sent: %s", title)
+                        log.info("[ServerChan] 推送成功: %s", title)
                         return True
-                    log.warning("ServerChan: failed: %s", result)
+                    log.warning("[ServerChan] 推送失败 [%s]: %s", resp.status, result)
                     return False
+        except asyncio.CancelledError:
+            return False
         except Exception as exc:
-            log.warning("ServerChan: error: %s", exc)
+            log.warning("[ServerChan] 推送异常: %s", exc)
             return False
 
     async def notify_token_expired(self) -> bool:
