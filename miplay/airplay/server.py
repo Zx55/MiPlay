@@ -22,6 +22,7 @@ import av
 from Crypto.Cipher import AES
 
 from miplay.airplay.audio_stream import AudioStreamServer
+from miplay.airplay.diagnostics import RTPDiagnostics, parse_rtp_info
 from miplay.airplay.mdns import AirPlayMDNS
 from miplay.airplay.playfair import PlayFair
 
@@ -299,9 +300,36 @@ class AirPlayServer:
         except Exception as e:
             log.error(f"on_play_stop error: {e}")
 
+    def _log_flush_diagnostics(
+        self,
+        method: str,
+        headers: dict[str, str],
+        cseq: str,
+        diagnostic_session: str,
+    ) -> None:
+        if not log.isEnabledFor(logging.DEBUG):
+            return
+        rtp_info = next(
+            (value for key, value in headers.items() if key.lower() == "rtp-info"),
+            None,
+        )
+        anchor_seq, anchor_rtptime = parse_rtp_info(rtp_info)
+        stream_state = self._stream_server.diagnostic_snapshot()
+        log.debug(
+            "AirPlayDiag event=flush "
+            f"method={method} session={diagnostic_session} cseq={cseq} "
+            f"anchor_seq={anchor_seq} anchor_rtptime={anchor_rtptime} "
+            f"rtp_info_present={rtp_info is not None} "
+            f"stream_sid={stream_state['session_id']} "
+            f"queue_size={stream_state['queue_size']} "
+            f"http_clients={stream_state['client_count']} "
+            f"http_pending_bytes={stream_state['pending_bytes']}"
+        )
+
     def _handle_rtsp_client(self, sock: socket.socket, addr: tuple):
         """处理 RTSP 客户端连接"""
-        log.info(f"AirPlay 客户端连接: {addr}")
+        diagnostic_session = uuid.uuid4().hex[:8]
+        log.info(f"AirPlay 客户端连接: {addr} session={diagnostic_session}")
         session_active = False
         rtp_socket = None
         rtp_thread = None
@@ -367,7 +395,10 @@ class AirPlayServer:
                     body = body[:content_length]
 
                 cseq = headers.get("CSeq", "0")
-                log.info(f"RTSP {method} {path} CSeq={cseq} body={len(body)} bytes")
+                log.info(
+                    f"RTSP {method} {path} session={diagnostic_session} "
+                    f"CSeq={cseq} body={len(body)} bytes"
+                )
 
                 if method == "OPTIONS":
                     response_headers = {
@@ -377,7 +408,7 @@ class AirPlayServer:
                     # AirPlay 1 认证: 响应 Apple-Challenge
                     apple_challenge = headers.get("Apple-Challenge")
                     if apple_challenge:
-                        log.info(f"Apple-Challenge: {apple_challenge}")
+                        log.info("Apple-Challenge: present")
                         request_host = self.ipv4_bin
                         try:
                             local_ip = sock.getsockname()[0]
@@ -389,7 +420,7 @@ class AirPlayServer:
                             request_host,
                             self.device_id_bin,
                         )
-                        log.info(f"Apple-Response: {apple_response[:50]}...")
+                        log.info("Apple-Response: generated")
                         response_headers["Apple-Response"] = apple_response
                     else:
                         log.info("OPTIONS: 无 Apple-Challenge")
@@ -400,7 +431,12 @@ class AirPlayServer:
                     self._handle_announce(sock, headers, body, cseq)
 
                 elif method == "SETUP":
-                    session_active, rtp_socket, control_socket, timing_socket = self._handle_setup(sock, headers, cseq)
+                    session_active, rtp_socket, control_socket, timing_socket = self._handle_setup(
+                        sock,
+                        headers,
+                        cseq,
+                        diagnostic_session,
+                    )
 
                 elif method == "RECORD":
                     self._handle_record(sock, cseq)
@@ -408,7 +444,7 @@ class AirPlayServer:
                     if rtp_socket and not rtp_thread:
                         rtp_thread = threading.Thread(
                             target=self._rtp_receive_loop,
-                            args=(rtp_socket,),
+                            args=(rtp_socket, diagnostic_session),
                             daemon=True,
                         )
                         rtp_thread.start()
@@ -430,8 +466,24 @@ class AirPlayServer:
 
                 elif method == "FLUSH":
                     log.info("RTSP FLUSH: 清空音频缓冲区")
+                    self._log_flush_diagnostics(
+                        method,
+                        headers,
+                        cseq,
+                        diagnostic_session,
+                    )
                     # 仅清空队列，不停止流服务器，避免断开客户端
                     self._stream_server.start_streaming() 
+                    self._send_rtsp_response(sock, 200, cseq)
+
+                elif method == "FLUSHBUFFERED":
+                    log.info("未处理的 RTSP 方法: FLUSHBUFFERED")
+                    self._log_flush_diagnostics(
+                        method,
+                        headers,
+                        cseq,
+                        diagnostic_session,
+                    )
                     self._send_rtsp_response(sock, 200, cseq)
 
                 elif method == "GET_PARAMETER":
@@ -533,7 +585,7 @@ class AirPlayServer:
                     except Exception:
                         pass
             sock.close()
-            log.info(f"AirPlay 客户端断开: {addr}")
+            log.info(f"AirPlay 客户端断开: {addr} session={diagnostic_session}")
             # 异常断开时触发 on_play_stop 回调（TEARDOWN 已触发过则跳过）
             if session_active and not teardown_done:
                 self._safe_call_on_play_stop()
@@ -587,8 +639,10 @@ class AirPlayServer:
     def _handle_announce(self, sock: socket.socket, headers: dict, body: bytes, cseq: str):
         """处理 ANNOUNCE 请求 - 解析 SDP"""
         sdp = body.decode("utf-8", errors="replace")
-        log.info(f"ANNOUNCE SDP:\n{sdp}")
-        log.info(f"ANNOUNCE headers: {headers}")
+        log.info(
+            f"ANNOUNCE SDP: received {len(body)} bytes "
+            f"with {len(headers)} headers (sensitive values omitted)"
+        )
 
         # 解析 SDP 提取音频参数
         self._sample_rate = 44100
@@ -784,7 +838,13 @@ class AirPlayServer:
             import traceback
             log.error(traceback.format_exc())
 
-    def _handle_setup(self, sock: socket.socket, headers: dict, cseq: str) -> tuple:
+    def _handle_setup(
+        self,
+        sock: socket.socket,
+        headers: dict,
+        cseq: str,
+        diagnostic_session: str = "unknown",
+    ) -> tuple:
         """处理 SETUP 请求
 
         客户端发送的 Transport 头包含客户端的 control_port 和 timing_port。
@@ -821,7 +881,7 @@ class AirPlayServer:
 
         timing_thread = threading.Thread(
             target=self._timing_loop,
-            args=(timing_socket,),
+            args=(timing_socket, diagnostic_session),
             daemon=True,
         )
         timing_thread.start()
@@ -829,7 +889,7 @@ class AirPlayServer:
         # 启动 RTCP (control) 接收线程
         rtcp_thread = threading.Thread(
             target=self._rtcp_loop,
-            args=(control_socket,),
+            args=(control_socket, diagnostic_session),
             daemon=True,
         )
         rtcp_thread.start()
@@ -853,7 +913,7 @@ class AirPlayServer:
 
         return True, rtp_socket, control_socket, timing_socket
 
-    def _rtcp_loop(self, rtcp_socket: socket.socket):
+    def _rtcp_loop(self, rtcp_socket: socket.socket, diagnostic_session: str = "unknown"):
         """RTCP 控制包接收循环"""
         log.info("RTCP 线程启动")
         try:
@@ -870,6 +930,11 @@ class AirPlayServer:
                             # 提取 sender RTP timestamp 和 playAt timestamp
                             sender_ts = int.from_bytes(data[4:8], 'big')
                             play_at_ts = int.from_bytes(data[16:20], 'big') if len(data) >= 20 else 0
+                            log.debug(
+                                "AirPlayDiag event=rtcp_timing "
+                                f"session={diagnostic_session} sender_ts={sender_ts} "
+                                f"play_at_ts={play_at_ts} packet_size={len(data)}"
+                            )
                 except socket.timeout:
                     continue
                 except OSError:
@@ -894,7 +959,7 @@ class AirPlayServer:
             "Audio-Latency": "11025",
         })
 
-    def _timing_loop(self, timing_socket: socket.socket):
+    def _timing_loop(self, timing_socket: socket.socket, diagnostic_session: str = "unknown"):
         """RAOP NTP 时间同步响应循环
 
         AirPlay 1 timing 使用 RTP 格式:
@@ -939,6 +1004,13 @@ class AirPlayServer:
                     response[20:24] = send_sec.to_bytes(4, 'big')
                     response[24:28] = send_frac.to_bytes(4, 'big')
 
+                    timing_seq = int.from_bytes(data[2:4], "big")
+                    log.debug(
+                        "AirPlayDiag event=timing_response "
+                        f"session={diagnostic_session} timing_seq={timing_seq} "
+                        f"request_size={len(data)} receive_ntp_sec={ntp_sec} "
+                        f"send_ntp_sec={send_sec}"
+                    )
                     timing_socket.sendto(bytes(response), addr)
                 except socket.timeout:
                     continue
@@ -949,9 +1021,13 @@ class AirPlayServer:
         finally:
             timing_socket.close()
 
-    def _rtp_receive_loop(self, rtp_socket: socket.socket):
+    def _rtp_receive_loop(
+        self,
+        rtp_socket: socket.socket,
+        diagnostic_session: str = "unknown",
+    ):
         """RTP 音频数据接收循环"""
-        log.info("RTP 接收线程启动")
+        log.info(f"RTP 接收线程启动 session={diagnostic_session}")
 
         # 等待流媒体激活
         wait_count = 0
@@ -968,10 +1044,12 @@ class AirPlayServer:
         packet_count = 0
         error_count = 0
         last_seq = 0
+        diagnostics = RTPDiagnostics() if log.isEnabledFor(logging.DEBUG) else None
+        jitter_buffer = {}
+        next_seq = -1
 
         try:
             jitter_buffer = {}  # seq -> pcm_data
-            next_seq = -1
             buffer_threshold = 2  # 最小缓冲阈值以降低延迟 (约 16ms)
             # 缓冲区最大上限，防止极端情况下内存无限增长
             max_jitter_size = 100
@@ -986,6 +1064,26 @@ class AirPlayServer:
                     seq = int.from_bytes(data[2:4], 'big')
                     payload_type = data[1] & 0x7f
                     payload = data[12:]
+
+                    if diagnostics is not None:
+                        rtp_timestamp = int.from_bytes(data[4:8], 'big')
+                        expected_before_receive = next_seq if next_seq != -1 else None
+                        incoming_buffer_size = len(jitter_buffer) + (seq not in jitter_buffer)
+                        packet_event = diagnostics.observe(
+                            seq,
+                            rtp_timestamp,
+                            expected_before_receive,
+                            incoming_buffer_size,
+                        )
+                        if packet_event in {"ahead", "late", "duplicate"}:
+                            log.debug(
+                                "AirPlayDiag event=rtp_packet "
+                                f"session={diagnostic_session} classification={packet_event} "
+                                f"reorder_candidate={packet_event == 'ahead'} "
+                                f"seq={seq} timestamp={rtp_timestamp} "
+                                f"expected_seq={expected_before_receive} "
+                                f"buffer_size={incoming_buffer_size} payload_type={payload_type}"
+                            )
 
                     # 初始对齐 next_seq
                     if next_seq == -1:
@@ -1046,6 +1144,15 @@ class AirPlayServer:
                             # 缓冲区过大，说明中间丢包了，跳过丢失的包
                             missing_seq = next_seq
                             next_seq = min(jitter_buffer.keys(), key=lambda x: (x - missing_seq) & 0xFFFF)
+                            if diagnostics is not None:
+                                gap_packets = diagnostics.note_gap(missing_seq, next_seq)
+                                log.debug(
+                                    "AirPlayDiag event=rtp_gap "
+                                    f"session={diagnostic_session} expected_seq={missing_seq} "
+                                    f"resumed_seq={next_seq} gap={gap_packets} "
+                                    f"invalid_jump={gap_packets is None} "
+                                    f"buffer_size={len(jitter_buffer)}"
+                                )
                             if self._codec_context:
                                 try:
                                     self._codec_context.flush_buffers()
@@ -1057,6 +1164,21 @@ class AirPlayServer:
 
                     if packet_count % 500 == 0:
                         log.info(f"RTP: 已接收 {packet_count} 个音频包")
+                        if diagnostics is not None:
+                            snapshot = diagnostics.snapshot(next_seq, len(jitter_buffer))
+                            log.debug(
+                                "AirPlayDiag event=rtp_summary "
+                                f"session={diagnostic_session} received={snapshot.received_packets} "
+                                f"seq={snapshot.last_sequence} timestamp={snapshot.last_timestamp} "
+                                f"expected_seq={snapshot.expected_sequence} "
+                                f"gap_events={snapshot.gap_events} gap={snapshot.gap_packets} "
+                                f"invalid_gap_jumps={snapshot.invalid_gap_jumps} "
+                                f"duplicate={snapshot.duplicate_packets} "
+                                f"reorder_candidate={snapshot.ahead_packets} "
+                                f"late={snapshot.late_packets} "
+                                f"buffer_size={snapshot.buffer_size} "
+                                f"max_buffer_size={snapshot.max_buffer_size}"
+                            )
 
                 except socket.timeout:
                     continue
@@ -1069,7 +1191,26 @@ class AirPlayServer:
             log.error(traceback.format_exc())
         finally:
             rtp_socket.close()
-            log.info(f"RTP 接收线程结束，共接收 {packet_count} 个包，最后 seq={last_seq}")
+            if diagnostics is None:
+                log.info(
+                    f"RTP 接收线程结束 session={diagnostic_session} "
+                    f"received={packet_count} last_seq={last_seq}"
+                )
+            else:
+                snapshot = diagnostics.snapshot(
+                    next_seq if next_seq != -1 else None,
+                    len(jitter_buffer),
+                )
+                log.info(
+                    f"RTP 接收线程结束 session={diagnostic_session} "
+                    f"received={packet_count} last_seq={last_seq} "
+                    f"gap_events={snapshot.gap_events} gap={snapshot.gap_packets} "
+                    f"invalid_gap_jumps={snapshot.invalid_gap_jumps} "
+                    f"duplicate={snapshot.duplicate_packets} "
+                    f"reorder_candidate={snapshot.ahead_packets} "
+                    f"late={snapshot.late_packets} "
+                    f"max_buffer_size={snapshot.max_buffer_size}"
+                )
 
     def _decode_audio(self, data: bytes) -> bytes | None:
         """解码音频数据为 PCM"""

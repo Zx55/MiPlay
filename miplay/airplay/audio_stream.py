@@ -49,6 +49,9 @@ class AudioStreamServer:
         self._session_id = int(time.time())
         self._has_clients = False
         self._client_lock = threading.Lock()
+        self._diagnostic_clients: dict[str, dict[str, int | str]] = {}
+        self._diagnostic_generation_pending_high_water = 0
+        self._diagnostic_queue_drops = 0
 
         self._setup_routes()
 
@@ -62,6 +65,66 @@ class AudioStreamServer:
     def stream_url(self) -> str:
         ext = "mp3" if self._audio_format == "mp3" else "wav"
         return f"http://{self.hostname}:{self.port}/airplay/stream.{ext}?sid={self._session_id}"
+
+    def diagnostic_snapshot(self) -> dict[str, int | bool]:
+        """Return queue and HTTP state used only by playback diagnostics."""
+        with self._client_lock:
+            pending_bytes = sum(
+                int(client["pending_bytes"])
+                for client in self._diagnostic_clients.values()
+            )
+            return {
+                "active": self._active,
+                "session_id": self._session_id,
+                "queue_size": self._audio_queue.qsize(),
+                "queue_maxsize": self._audio_queue.maxsize,
+                "queue_drops": self._diagnostic_queue_drops,
+                "client_count": len(self._diagnostic_clients),
+                "pending_bytes": pending_bytes,
+                "generation_pending_high_water_bytes": self._diagnostic_generation_pending_high_water,
+            }
+
+    def _diagnostic_client_started(self, client_id: str, stream_format: str) -> dict[str, int | bool]:
+        with self._client_lock:
+            self._diagnostic_clients[client_id] = {
+                "format": stream_format,
+                "pending_bytes": 0,
+                "pending_high_water_bytes": 0,
+            }
+        return self.diagnostic_snapshot()
+
+    def _diagnostic_pending_changed(self, client_id: str, byte_delta: int) -> None:
+        with self._client_lock:
+            client = self._diagnostic_clients.get(client_id)
+            if client is None:
+                return
+            pending_bytes = max(0, int(client["pending_bytes"]) + byte_delta)
+            client["pending_bytes"] = pending_bytes
+            client["pending_high_water_bytes"] = max(
+                int(client["pending_high_water_bytes"]),
+                pending_bytes,
+            )
+            total_pending = sum(
+                int(item["pending_bytes"])
+                for item in self._diagnostic_clients.values()
+            )
+            self._diagnostic_generation_pending_high_water = max(
+                self._diagnostic_generation_pending_high_water,
+                total_pending,
+            )
+
+    def _diagnostic_client_ended(self, client_id: str) -> dict[str, int | str]:
+        with self._client_lock:
+            client = self._diagnostic_clients.pop(
+                client_id,
+                {
+                    "format": "unknown",
+                    "pending_bytes": 0,
+                    "pending_high_water_bytes": 0,
+                },
+            )
+            client["remaining_clients"] = len(self._diagnostic_clients)
+            return client
 
     async def start(self):
         self._runner = web.AppRunner(self._app, access_log=None)
@@ -86,16 +149,41 @@ class AudioStreamServer:
         self._sample_width = sample_width
 
     def start_streaming(self):
+        diagnostics_enabled = log.isEnabledFor(logging.DEBUG)
+        previous_state = self.diagnostic_snapshot() if diagnostics_enabled else None
         self._active = True
         self._abort = False
         self._session_id = int(time.time())
         # 快速清空队列
+        dropped_chunks = 0
+        current_pending = 0
         while True:
             try:
                 self._audio_queue.get_nowait()
+                dropped_chunks += 1
             except queue.Empty:
                 break
+        if diagnostics_enabled:
+            with self._client_lock:
+                current_pending = sum(
+                    int(client["pending_bytes"])
+                    for client in self._diagnostic_clients.values()
+                )
+                self._diagnostic_generation_pending_high_water = current_pending
+                self._diagnostic_queue_drops = 0
         log.info(f"音频流: 开始接收 PCM 数据 (格式: {self._audio_format})")
+        if previous_state is not None:
+            log.debug(
+                "AirPlayDiag event=stream_start "
+                f"previous_sid={previous_state['session_id']} current_sid={self._session_id} "
+                f"dropped_chunks={dropped_chunks} "
+                f"previous_queue_drops={previous_state['queue_drops']} "
+                f"http_clients={previous_state['client_count']} "
+                f"http_pending_bytes={previous_state['pending_bytes']} "
+                f"previous_generation_pending_high_water_bytes="
+                f"{previous_state['generation_pending_high_water_bytes']} "
+                f"generation_pending_baseline_bytes={current_pending}"
+            )
 
     def stop_streaming(self):
         self._active = False
@@ -119,6 +207,9 @@ class AudioStreamServer:
             self._audio_queue.put_nowait(data)
         except queue.Full:
             # 丢弃最旧数据，保证新数据优先 (降低延迟)
+            if log.isEnabledFor(logging.DEBUG):
+                with self._client_lock:
+                    self._diagnostic_queue_drops += 1
             try:
                 self._audio_queue.get_nowait()
             except queue.Empty:
@@ -170,11 +261,29 @@ class AudioStreamServer:
                 import socket as _sock
                 sock.setsockopt(_sock.IPPROTO_TCP, _sock.TCP_NODELAY, 1)
 
+        diagnostics_enabled = log.isEnabledFor(logging.DEBUG)
+        client_id = f"wav-{id(request):x}"
+        client_state = (
+            self._diagnostic_client_started(client_id, "wav")
+            if diagnostics_enabled
+            else None
+        )
         with self._client_lock:
             self._has_clients = True
         self._abort = False  # 重置中断标志，允许续播
 
         log.info("AirPlay: 音箱开始拉取 WAV 音频流 (零编码延迟)")
+        requested_sid = request.query.get("sid")
+        if client_state is not None:
+            log.debug(
+                "AirPlayDiag event=http_start "
+                f"client={client_id} format=wav "
+                f"requested_sid_present={requested_sid is not None} "
+                f"current_sid={self._session_id} "
+                f"sid_match={requested_sid == str(self._session_id)} "
+                f"http_clients={client_state['client_count']} "
+                f"queue_size={client_state['queue_size']}"
+            )
 
         # 使用 asyncio.Event 在写入线程和事件循环间通信
         loop = asyncio.get_event_loop()
@@ -182,6 +291,8 @@ class AudioStreamServer:
         pending_data: list[bytes] = []
         data_lock = threading.Lock()
         writer_done = False
+        written_bytes = 0
+        write_batches = 0
 
         def _reader_thread():
             """专用线程：从队列批量读取 PCM 并通知事件循环"""
@@ -193,6 +304,7 @@ class AudioStreamServer:
                         chunk = self._audio_queue.get(timeout=0.02)
                         if chunk is None:
                             break
+                        batch_pending_bytes = len(chunk)
                         with data_lock:
                             pending_data.append(chunk)
                         # 批量读取更多数据 (减少唤醒次数)
@@ -201,10 +313,13 @@ class AudioStreamServer:
                                 extra = self._audio_queue.get_nowait()
                                 if extra is None:
                                     break
+                                batch_pending_bytes += len(extra)
                                 with data_lock:
                                     pending_data.append(extra)
                             except queue.Empty:
                                 break
+                        if diagnostics_enabled:
+                            self._diagnostic_pending_changed(client_id, batch_pending_bytes)
                         loop.call_soon_threadsafe(data_ready.set)
                         empty_streak = 0
                     except queue.Empty:
@@ -214,6 +329,8 @@ class AudioStreamServer:
                             silence = b'\x00' * (self._sample_rate * self._channels * self._sample_width // 50)
                             with data_lock:
                                 pending_data.append(silence)
+                            if diagnostics_enabled:
+                                self._diagnostic_pending_changed(client_id, len(silence))
                             loop.call_soon_threadsafe(data_ready.set)
                         continue
             except Exception as e:
@@ -236,14 +353,36 @@ class AudioStreamServer:
                     chunks = pending_data[:]
                     pending_data.clear()
                 if chunks:
+                    batch_bytes = sum(len(chunk) for chunk in chunks)
+                    if diagnostics_enabled:
+                        self._diagnostic_pending_changed(client_id, -batch_bytes)
                     # 批量写入：合并所有 chunk 一次性写出
                     await response.write(b"".join(chunks))
+                    written_bytes += batch_bytes
+                    write_batches += 1
+                    if diagnostics_enabled and write_batches % 100 == 0:
+                        stream_state = self.diagnostic_snapshot()
+                        log.debug(
+                            "AirPlayDiag event=http_summary "
+                            f"client={client_id} format=wav "
+                            f"written_bytes={written_bytes} write_batches={write_batches} "
+                            f"queue_size={stream_state['queue_size']} "
+                            f"queue_drops={stream_state['queue_drops']} "
+                            f"pending_bytes={stream_state['pending_bytes']} "
+                            f"generation_pending_high_water_bytes="
+                            f"{stream_state['generation_pending_high_water_bytes']}"
+                        )
         except (ConnectionResetError, BrokenPipeError):
             log.info("AirPlay: 音箱断开 WAV 音频流连接")
         except Exception as e:
             pass
         finally:
             self._abort = True  # 通知 reader 线程退出
+            client_summary = (
+                self._diagnostic_client_ended(client_id)
+                if diagnostics_enabled
+                else None
+            )
             with self._client_lock:
                 self._has_clients = False
 
@@ -252,6 +391,16 @@ class AudioStreamServer:
         except Exception:
             pass
         log.info("AirPlay: WAV 音频流结束")
+        if client_summary is not None:
+            log.debug(
+                "AirPlayDiag event=http_end "
+                f"client={client_id} format=wav written_bytes={written_bytes} "
+                f"write_batches={write_batches} "
+                f"connection_pending_high_water_bytes="
+                f"{client_summary['pending_high_water_bytes']} "
+                f"pending_bytes={client_summary['pending_bytes']} "
+                f"remaining_clients={client_summary['remaining_clients']}"
+            )
         return response
 
     # ============================================================
@@ -278,11 +427,29 @@ class AudioStreamServer:
                 import socket as _sock
                 sock.setsockopt(_sock.IPPROTO_TCP, _sock.TCP_NODELAY, 1)
 
+        diagnostics_enabled = log.isEnabledFor(logging.DEBUG)
+        client_id = f"mp3-{id(request):x}"
+        client_state = (
+            self._diagnostic_client_started(client_id, "mp3")
+            if diagnostics_enabled
+            else None
+        )
         with self._client_lock:
             self._has_clients = True
         self._abort = False  # 重置中断标志，允许续播
 
         log.info("AirPlay: 音箱开始拉取 MP3 音频流")
+        requested_sid = request.query.get("sid")
+        if client_state is not None:
+            log.debug(
+                "AirPlayDiag event=http_start "
+                f"client={client_id} format=mp3 "
+                f"requested_sid_present={requested_sid is not None} "
+                f"current_sid={self._session_id} "
+                f"sid_match={requested_sid == str(self._session_id)} "
+                f"http_clients={client_state['client_count']} "
+                f"queue_size={client_state['queue_size']}"
+            )
 
         import os
         ffmpeg_bin = "ffmpeg"
@@ -321,6 +488,8 @@ class AudioStreamServer:
             )
         except FileNotFoundError:
             log.error("ffmpeg 未找到，无法转码音频流")
+            if diagnostics_enabled:
+                self._diagnostic_client_ended(client_id)
             with self._client_lock:
                 self._has_clients = False
             await response.write_eof()
@@ -402,6 +571,11 @@ class AudioStreamServer:
                 except Exception:
                     pass
 
+        client_summary = (
+            self._diagnostic_client_ended(client_id)
+            if diagnostics_enabled
+            else None
+        )
         with self._client_lock:
             self._has_clients = False
 
@@ -410,4 +584,10 @@ class AudioStreamServer:
         except Exception:
             pass
         log.info("AirPlay: MP3 音频流结束")
+        if client_summary is not None:
+            log.debug(
+                "AirPlayDiag event=http_end "
+                f"client={client_id} format=mp3 "
+                f"remaining_clients={client_summary['remaining_clients']}"
+            )
         return response
