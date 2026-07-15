@@ -518,11 +518,13 @@ class AirPlayServer:
         except Exception as e:
             log.error(f"RTSP handler error: {e}")
         finally:
-            # 无论正常 TEARDOWN 还是异常断开，都要重置播放状态
-            self._is_playing = False
-            self._client_name = ""
-            self._metadata = {}
-            self._artwork = None
+            # OPTIONS/challenge probes use short-lived RTSP connections and must not
+            # stop a different connection's active playback session.
+            if session_active:
+                self._is_playing = False
+                self._client_name = ""
+                self._metadata = {}
+                self._artwork = None
             # 关闭所有 socket（RTP、RTCP control、timing）
             for s in (rtp_socket, control_socket, timing_socket):
                 if s:
@@ -533,7 +535,7 @@ class AirPlayServer:
             sock.close()
             log.info(f"AirPlay 客户端断开: {addr}")
             # 异常断开时触发 on_play_stop 回调（TEARDOWN 已触发过则跳过）
-            if not teardown_done:
+            if session_active and not teardown_done:
                 self._safe_call_on_play_stop()
 
     def _handle_fp_setup(self, sock: socket.socket, body: bytes, cseq: str):
@@ -889,7 +891,7 @@ class AirPlayServer:
                 log.error(f"on_play_start error: {e}")
 
         self._send_rtsp_response(sock, 200, cseq, {
-            "Audio-Latency": "0",
+            "Audio-Latency": "11025",
         })
 
     def _timing_loop(self, timing_socket: socket.socket):
